@@ -2780,7 +2780,7 @@ function renderNotices() {
             class="tag"
           >
 
-            ${notice.subject}
+            ${safeText(notice.subject)}
 
           </span>
 
@@ -2883,14 +2883,14 @@ function renderNotices() {
 
         <h3>
 
-          ${notice.title}
+          ${safeText(notice.title)}
 
         </h3>
 
 
         <div class="card-content">
 
-          ${notice.content}
+          ${safeText(notice.content).replace(/\n/g,'<br>')}
 
         </div>
 
@@ -2915,7 +2915,7 @@ function renderNotices() {
             <div class="date">
 
               📅 期限：
-              ${notice.deadline}
+              ${safeText(notice.deadline)}
 
             </div>
 
@@ -2950,9 +2950,7 @@ function renderNotices() {
             "
 
             onclick="
-              togglePin(
-                ${notice.id}
-              )
+              togglePin('${notice.id}')
             "
 
           >
@@ -2979,9 +2977,7 @@ function renderNotices() {
             "
 
             onclick="
-              toggleRead(
-                ${notice.id}
-              )
+              toggleRead('${notice.id}')
             "
 
           >
