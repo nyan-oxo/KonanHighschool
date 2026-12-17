@@ -807,6 +807,7 @@ a.attachment {
 
 }
 
+.auth-bar{max-width:800px;margin:12px auto 0;padding:0 20px;display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;font-size:12px;color:#777}.auth-login{display:flex;gap:6px;flex-wrap:wrap}.auth-login input{min-width:145px;padding:8px;border:1px solid #ddd;border-radius:8px}.auth-bar button{border:0;border-radius:8px;padding:8px 12px;background:#333;color:#fff;cursor:pointer}@media(max-width:500px){.auth-bar{padding:0 15px;justify-content:flex-start}.auth-login{width:100%}.auth-login input{flex:1;min-width:0}}
 </style>
 
 </head>
@@ -826,8 +827,15 @@ a.attachment {
   </p>
 
 </header>
-
-
+<div class="auth-bar">
+<span id="authStatus">接続中...</span>
+<div class="auth-login" id="teacherLoginForm">
+<input id="teacherEmail" type="email" autocomplete="username" placeholder="先生用メールアドレス">
+<input id="teacherPassword" type="password" autocomplete="current-password" placeholder="パスワード">
+<button type="button" onclick="teacherLogin()">先生ログイン</button>
+</div>
+<button id="teacherLogout" type="button" onclick="teacherLogout()" style="display:none">ログアウト</button>
+</div>
 <main>
 
 
@@ -1173,8 +1181,105 @@ a.attachment {
 </main>
 
 
-<script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2">
+/* ===== Supabase integration ===== */
+function getReadState(){try{return JSON.parse(localStorage.getItem("schoolReadState")||"{}")}catch{return {}}}
+function setReadState(id,value){const x=getReadState();x[id]=value;localStorage.setItem("schoolReadState",JSON.stringify(x))}
+function safeText(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 
+async function updateAuthUI(){
+  document.getElementById("authStatus").textContent=isTeacher?"先生としてログイン中":"生徒閲覧モード（ログイン不要）";
+  document.getElementById("teacherLoginForm").style.display=isTeacher?"none":"flex";
+  document.getElementById("teacherLogout").style.display=isTeacher?"inline-block":"none";
+  const add=document.querySelector(".add-button"); if(add)add.style.display=isTeacher?"block":"none";
+  if(!isTeacher)document.getElementById("form").style.display="none";
+}
+async function teacherLogin(){
+  const email=document.getElementById("teacherEmail").value.trim();
+  const password=document.getElementById("teacherPassword").value;
+  if(!email||!password){alert("メールアドレスとパスワードを入力してね。");return}
+  const {data,error}=await supabaseClient.auth.signInWithPassword({email,password});
+  if(error){console.error(error);alert("ログインできませんでした。入力内容を確認してね。");return}
+  if(data.user?.id!==SCHOOL_EDITOR_ID){await supabaseClient.auth.signOut();alert("先生用アカウントではありません。");return}
+  document.getElementById("teacherPassword").value="";
+  currentSession=data.session;isTeacher=true;await updateAuthUI();renderNotices();
+}
+async function teacherLogout(){await supabaseClient.auth.signOut();currentSession=null;isTeacher=false;await updateAuthUI();renderNotices()}
+
+async function loadNotices(){
+  const {data,error}=await supabaseClient.from("notices").select("*").order("posted_at",{ascending:false});
+  if(error){console.error(error);alert("お知らせを読み込めませんでした。");return}
+  const read=getReadState();
+  notices=(data||[]).map(r=>({id:r.id,range:r.target_range,className:r.class_name,subject:r.subject,title:r.title,content:r.content,type:r.notice_type||"notice",deadline:r.deadline||"",files:Array.isArray(r.files)?r.files:[],postedAt:r.posted_at,pinned:!!r.pinned,read:!!read[r.id]}));
+  renderAll();
+}
+async function resolveAttachmentLinks(){
+  for(const link of document.querySelectorAll("a[data-storage-path]")){
+    const {data,error}=await supabaseClient.storage.from(STORAGE_BUCKET).createSignedUrl(link.dataset.storagePath,3600);
+    if(error||!data?.signedUrl){link.textContent="添付ファイルを開けません";link.removeAttribute("href")}
+    else{link.href=data.signedUrl;link.querySelector(".attachment-open").textContent="開く ↗"}
+  }
+}
+
+/* Supabase-backed notice creation */
+async function addNotice(){
+  if(!isTeacher){alert("先生ログインが必要です。");return}
+  const title=document.getElementById("title").value.trim();
+  const content=document.getElementById("content").value.trim();
+  const type=document.getElementById("type").value;
+  const deadline=document.getElementById("deadline").value||null;
+  if(!title||!content){alert("タイトルと内容を入力してね！");return}
+  let id=null;const uploaded=[];
+  try{
+    const ins=await supabaseClient.from("notices").insert({target_range:selectedRange,class_name:selectedRange==="全校"?null:selectedClass,subject:selectedRange==="全校"?null:selectedSubject,title,content,notice_type:type,deadline,files:[],pinned:false}).select("id").single();
+    if(ins.error)throw ins.error;id=ins.data.id;
+    const files=[];
+    for(const file of selectedFiles){
+      const clean=file.name.replace(/[^\\w.()ぁ-んァ-ヶ一-龠-]/g,"_");
+      const path=id+"/"+crypto.randomUUID()+"-"+clean;
+      const up=await supabaseClient.storage.from(STORAGE_BUCKET).upload(path,file,{upsert:false,contentType:file.type||"application/octet-stream"});
+      if(up.error)throw up.error;uploaded.push(path);files.push({name:file.name,type:file.type||"application/octet-stream",size:file.size,path});
+    }
+    if(files.length){const upd=await supabaseClient.from("notices").update({files}).eq("id",id);if(upd.error)throw upd.error}
+    clearForm();await loadNotices();
+  }catch(e){console.error(e);if(uploaded.length)await supabaseClient.storage.from(STORAGE_BUCKET).remove(uploaded);if(id)await supabaseClient.from("notices").delete().eq("id",id);alert("保存できませんでした。ログイン状態とファイル権限を確認してね。")}
+}
+function saveNotices(){}
+
+/* Persist pin state in Supabase; read state stays on this device */
+async function togglePin(id){
+  if(!isTeacher)return;const n=notices.find(x=>x.id===id);if(!n)return;
+  const value=!n.pinned;const {error}=await supabaseClient.from("notices").update({pinned:value}).eq("id",id);
+  if(error){console.error(error);alert("ピン留めを更新できませんでした。");return}n.pinned=value;renderNotices();
+}
+function toggleRead(id){const n=notices.find(x=>x.id===id);if(!n)return;n.read=!n.read;setReadState(id,n.read);renderNotices()}
+
+/* Replace attachment rendering with private Storage paths */
+function renderAttachments(files){
+  if(!files||!files.length)return "";
+  let html='<div class="attachments"><div class="attachments-title">📎 添付ファイル</div>';
+  files.forEach(file=>{if(file.path){const icon=file.type&&file.type.startsWith("image/")?"🖼️":"📄";html+='<a class="attachment" data-storage-path="'+safeText(file.path)+'" href="#" target="_blank" rel="noopener"><span class="attachment-icon">'+icon+'</span><span class="attachment-name">'+safeText(file.name||"添付ファイル")+'</span><span class="attachment-open">読み込み中...</span></a>'}});
+  return html+"</div>";
+}
+
+/* Start: anonymous visitors can read; only the designated teacher can edit */
+async function startSchoolApp(){
+  const {data,error}=await supabaseClient.auth.getSession();if(error)console.error(error);
+  currentSession=data?.session||null;isTeacher=currentSession?.user?.id===SCHOOL_EDITOR_ID;
+  await updateAuthUI();await loadNotices();
+}
+supabaseClient.auth.onAuthStateChange((_event,session)=>{currentSession=session;isTeacher=session?.user?.id===SCHOOL_EDITOR_ID;updateAuthUI()});
+startSchoolApp();
+
+</script>
+<script>
+/* Supabase settings */
+const SUPABASE_URL="https://itkzzsmdofnrrdvegozd.supabase.co";
+const SUPABASE_ANON_KEY="sb_publishable_Y77lunDSAKXYh3-d2vSCwg_5wNp7kbC";
+const SCHOOL_EDITOR_ID="19f38319-a258-4870-872c-10b990a31213";
+const STORAGE_BUCKET="school-attachments";
+const supabaseClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
+let currentSession=null,isTeacher=false;
 
 /* ==================================
    基本設定
@@ -1321,13 +1426,7 @@ let selectedFiles = [];
    連絡データ
 ================================== */
 
-let notices = JSON.parse(
-
-  localStorage.getItem(
-    "schoolNotices"
-  )
-
-) || [];
+let notices = [];
 
 
 /* ==================================
@@ -2912,6 +3011,7 @@ function renderNotices() {
     }
 
   );
+  resolveAttachmentLinks();
 
 }
 
