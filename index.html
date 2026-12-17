@@ -3082,11 +3082,13 @@ async function addNotice(){
   const type=document.getElementById("type").value;
   const deadline=document.getElementById("deadline").value||null;
   if(!title||!content){alert("タイトルと内容を入力してね！");return}
+
+  const wasEditing=editingNoticeId!==null;
   let id=editingNoticeId;
   const uploaded=[];
   try{
     let existingFiles=[];
-    if(id){
+    if(wasEditing){
       const current=notices.find(n=>String(n.id)===String(id));
       if(!current)throw new Error("お知らせが見つかりません。");
       existingFiles=Array.isArray(current.files)?current.files:[];
@@ -3112,37 +3114,22 @@ async function addNotice(){
     }
 
     const updateData={title,content,notice_type:type,deadline,files:[...existingFiles,...newFiles]};
-    const saved= id && editingNoticeId
-      ? await supabaseClient.from("notices").update(updateData).eq("id",id)
-      : (newFiles.length
-          ? await supabaseClient.from("notices").update({files:newFiles}).eq("id",id)
-          : {error:null});
-    if(saved.error)throw saved.error;
+    let saved;
+    if(wasEditing || newFiles.length){
+      saved=await supabaseClient.from("notices").update(updateData).eq("id",id);
+      if(saved.error)throw saved.error;
+    }
 
     editingNoticeId=null;
     clearForm();
-    setNoticeFormMode(false);
     await loadNotices();
-    alert(id && existingFiles.length >= 0 && updateData && !newFiles.length && false ? "" : (newFiles.length || existingFiles.length ? (saved && !saved.error ? (updateData && existingFiles.length >= 0 ? (id ? "お知らせを保存しました。" : "お知らせを投稿しました。") : "") : "") : (id ? "お知らせを保存しました。" : "お知らせを投稿しました。")));
+    alert(wasEditing?"お知らせを更新しました！":"お知らせを投稿しました！");
   }catch(error){
     console.error(error);
     if(uploaded.length)await supabaseClient.storage.from(STORAGE_BUCKET).remove(uploaded);
-    if(!editingNoticeId && id)await supabaseClient.from("notices").delete().eq("id",id);
+    if(!wasEditing && id)await supabaseClient.from("notices").delete().eq("id",id);
     alert("保存できませんでした。ログイン状態とファイル権限を確認してね。");
   }
-}
-
-function clearForm(){
-  document.getElementById("title").value="";
-  document.getElementById("content").value="";
-  document.getElementById("type").value="notice";
-  document.getElementById("deadline").value="";
-  document.getElementById("fileInput").value="";
-  selectedFiles=[];
-  document.getElementById("selectedFiles").innerHTML="";
-  document.getElementById("form").style.display="none";
-  editingNoticeId=null;
-  setNoticeFormMode(false);
 }
 
 function saveNotices(){}
