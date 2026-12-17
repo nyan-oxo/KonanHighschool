@@ -755,6 +755,10 @@ a.attachment {
 }
 
 
+.card-buttons .edit-button { background:#e8f0ff; color:#3157b7; }
+.card-buttons .delete-button { background:#ffe9e9; color:#b83232; }
+.form-cancel { width:100%; border:1px solid #ddd; border-radius:10px; background:white; color:#555; padding:11px; margin-top:8px; cursor:pointer; font-size:14px; }
+
 /* =========================
    空っぽ
 ========================= */
@@ -1156,6 +1160,16 @@ a.attachment {
 
     保存する
 
+  </button>
+
+  <button
+    type="button"
+    class="form-cancel"
+    id="formCancel"
+    onclick="cancelNoticeEdit()"
+    style="display:none"
+  >
+    編集をキャンセル
   </button>
 
 </div>
@@ -2904,6 +2918,10 @@ function renderNotices() {
 
           </button>
 
+          ${isTeacher ? `
+            <button class="edit-button" onclick="editNotice('${notice.id}')">✏️ 編集</button>
+            <button class="delete-button" onclick="deleteNotice('${notice.id}')">🗑️ 削除</button>
+          ` : ""}
 
         </div>
 
@@ -3003,7 +3021,60 @@ async function resolveAttachmentLinks(){
   }
 }
 
-/* Supabase-backed notice creation */
+/* Supabase-backed notice creation and editing */
+let editingNoticeId = null;
+
+function setNoticeFormMode(editing){
+  document.querySelector("#form h2").textContent = editing ? "✏️ お知らせを編集" : "📢 新しい連絡";
+  document.querySelector(".form-save").textContent = editing ? "変更を保存する" : "保存する";
+  document.getElementById("formCancel").style.display = editing ? "block" : "none";
+}
+
+function cancelNoticeEdit(){
+  editingNoticeId = null;
+  clearForm();
+  setNoticeFormMode(false);
+}
+
+function editNotice(id){
+  if(!isTeacher){alert("先生ログインが必要です。");return}
+  const notice = notices.find(n => String(n.id) === String(id));
+  if(!notice)return;
+  editingNoticeId = notice.id;
+  document.getElementById("title").value = notice.title || "";
+  document.getElementById("content").value = notice.content || "";
+  document.getElementById("type").value = notice.type || "notice";
+  document.getElementById("deadline").value = notice.deadline || "";
+  selectedFiles = [];
+  document.getElementById("fileInput").value = "";
+  renderSelectedFiles();
+  setNoticeFormMode(true);
+  document.getElementById("form").style.display = "block";
+  document.getElementById("form").scrollIntoView({behavior:"smooth",block:"start"});
+}
+
+async function deleteNotice(id){
+  if(!isTeacher){alert("先生ログインが必要です。");return}
+  const notice = notices.find(n => String(n.id) === String(id));
+  if(!notice)return;
+  if(!confirm("このお知らせを削除しますか？\n削除すると元に戻せません。"))return;
+  try{
+    const paths = (notice.files || []).map(file => file.path).filter(Boolean);
+    if(paths.length){
+      const removed = await supabaseClient.storage.from(STORAGE_BUCKET).remove(paths);
+      if(removed.error)throw removed.error;
+    }
+    const result = await supabaseClient.from("notices").delete().eq("id",id);
+    if(result.error)throw result.error;
+    if(String(editingNoticeId) === String(id))cancelNoticeEdit();
+    await loadNotices();
+    alert("お知らせを削除しました。");
+  }catch(error){
+    console.error(error);
+    alert("削除できませんでした。もう一度確認してね。");
+  }
+}
+
 async function addNotice(){
   if(!isTeacher){alert("先生ログインが必要です。");return}
   const title=document.getElementById("title").value.trim();
@@ -3011,21 +3082,69 @@ async function addNotice(){
   const type=document.getElementById("type").value;
   const deadline=document.getElementById("deadline").value||null;
   if(!title||!content){alert("タイトルと内容を入力してね！");return}
-  let id=null;const uploaded=[];
+  let id=editingNoticeId;
+  const uploaded=[];
   try{
-    const ins=await supabaseClient.from("notices").insert({target_range:selectedRange,class_name:selectedRange==="全校"?null:selectedClass,subject:selectedRange==="全校"?null:selectedSubject,title,content,notice_type:type,deadline,files:[],pinned:false}).select("id").single();
-    if(ins.error)throw ins.error;id=ins.data.id;
-    const files=[];
+    let existingFiles=[];
+    if(id){
+      const current=notices.find(n=>String(n.id)===String(id));
+      if(!current)throw new Error("お知らせが見つかりません。");
+      existingFiles=Array.isArray(current.files)?current.files:[];
+    }else{
+      const ins=await supabaseClient.from("notices").insert({
+        target_range:selectedRange,
+        class_name:selectedRange==="全校"?null:selectedClass,
+        subject:selectedRange==="全校"?null:selectedSubject,
+        title,content,notice_type:type,deadline,files:[],pinned:false
+      }).select("id").single();
+      if(ins.error)throw ins.error;
+      id=ins.data.id;
+    }
+
+    const newFiles=[];
     for(const file of selectedFiles){
       const clean=file.name.replace(/[^\\w.()ぁ-んァ-ヶ一-龠-]/g,"_");
       const path=id+"/"+crypto.randomUUID()+"-"+clean;
       const up=await supabaseClient.storage.from(STORAGE_BUCKET).upload(path,file,{upsert:false,contentType:file.type||"application/octet-stream"});
-      if(up.error)throw up.error;uploaded.push(path);files.push({name:file.name,type:file.type||"application/octet-stream",size:file.size,path});
+      if(up.error)throw up.error;
+      uploaded.push(path);
+      newFiles.push({name:file.name,type:file.type||"application/octet-stream",size:file.size,path});
     }
-    if(files.length){const upd=await supabaseClient.from("notices").update({files}).eq("id",id);if(upd.error)throw upd.error}
-    clearForm();await loadNotices();
-  }catch(e){console.error(e);if(uploaded.length)await supabaseClient.storage.from(STORAGE_BUCKET).remove(uploaded);if(id)await supabaseClient.from("notices").delete().eq("id",id);alert("保存できませんでした。ログイン状態とファイル権限を確認してね。")}
+
+    const updateData={title,content,notice_type:type,deadline,files:[...existingFiles,...newFiles]};
+    const saved= id && editingNoticeId
+      ? await supabaseClient.from("notices").update(updateData).eq("id",id)
+      : (newFiles.length
+          ? await supabaseClient.from("notices").update({files:newFiles}).eq("id",id)
+          : {error:null});
+    if(saved.error)throw saved.error;
+
+    editingNoticeId=null;
+    clearForm();
+    setNoticeFormMode(false);
+    await loadNotices();
+    alert(id && existingFiles.length >= 0 && updateData && !newFiles.length && false ? "" : (newFiles.length || existingFiles.length ? (saved && !saved.error ? (updateData && existingFiles.length >= 0 ? (id ? "お知らせを保存しました。" : "お知らせを投稿しました。") : "") : "") : (id ? "お知らせを保存しました。" : "お知らせを投稿しました。")));
+  }catch(error){
+    console.error(error);
+    if(uploaded.length)await supabaseClient.storage.from(STORAGE_BUCKET).remove(uploaded);
+    if(!editingNoticeId && id)await supabaseClient.from("notices").delete().eq("id",id);
+    alert("保存できませんでした。ログイン状態とファイル権限を確認してね。");
+  }
 }
+
+function clearForm(){
+  document.getElementById("title").value="";
+  document.getElementById("content").value="";
+  document.getElementById("type").value="notice";
+  document.getElementById("deadline").value="";
+  document.getElementById("fileInput").value="";
+  selectedFiles=[];
+  document.getElementById("selectedFiles").innerHTML="";
+  document.getElementById("form").style.display="none";
+  editingNoticeId=null;
+  setNoticeFormMode(false);
+}
+
 function saveNotices(){}
 
 /* Persist pin state in Supabase; read state stays on this device */
@@ -3056,7 +3175,6 @@ startSchoolApp();
 /* ==================================
    起動
 ================================== */
-startSchoolApp();
 
 
 </script>
