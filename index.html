@@ -2952,7 +2952,7 @@ function safeText(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<
 
 async function updateAuthUI(){
   const loggedIn=!!currentSession;
-  document.getElementById("authStatus").textContent=isTeacher?"先生としてログイン中":isStudent?(`生徒ログイン中（${currentProfile?.grade||""}${currentProfile?.class_name||""}）`):"生徒閲覧モード（ログイン不要）";
+  document.getElementById("authStatus").textContent=isTeacher?"先生としてログイン中":isStudent?(`生徒ログイン中（${currentProfile?.grade||""}${currentProfile?.class_name||""}）`):"ログインしてください";
   document.getElementById("teacherLoginForm").style.display=loggedIn?"none":"flex";
   document.getElementById("studentLoginForm").style.display=loggedIn?"none":"flex";
   document.getElementById("teacherLogout").style.display=loggedIn?"inline-block":"none";
@@ -3188,23 +3188,35 @@ function renderAttachments(files){
   return html+"</div>";
 }
 
-/* Start: anonymous visitors can read; only the designated teacher can edit */
+/* Start: only authenticated users can load notices */
 async function startSchoolApp(){
-  const {data,error}=await supabaseClient.auth.getSession();if(error)console.error(error);
+  const {data,error}=await supabaseClient.auth.getSession();
+  if(error)console.error(error);
   currentSession=data?.session||null;
-  if(currentSession)await loadCurrentProfile(currentSession.user);
-  else await updateAuthUI();
-  await loadNotices();
+  if(currentSession){
+    await loadCurrentProfile(currentSession.user);
+    if(currentSession)await loadNotices();
+  }else{
+    notices=[];
+    await updateAuthUI();
+    renderAll();
+  }
 }
 supabaseClient.auth.onAuthStateChange(async (_event,session)=>{
   if(_event==="INITIAL_SESSION")return;
   currentSession=session||null;
-  if(currentSession)await loadCurrentProfile(currentSession.user);
-  else{
-    isTeacher=false;isStudent=false;currentProfile=null;personalPinnedIds=new Set();
+  if(currentSession){
+    await loadCurrentProfile(currentSession.user);
+    if(currentSession)await loadNotices();
+  }else{
+    isTeacher=false;
+    isStudent=false;
+    currentProfile=null;
+    personalPinnedIds=new Set();
+    notices=[];
     await updateAuthUI();
+    renderAll();
   }
-  if(typeof notices!=="undefined")await loadNotices();
 });
 startSchoolApp();
 
