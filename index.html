@@ -3034,8 +3034,13 @@ async function teacherLogout(){
 async function loadNotices(){
   const {data,error}=await supabaseClient.from("notices").select("*").order("posted_at",{ascending:false});
   if(error){console.error(error);alert("お知らせを読み込めませんでした。");return}
-  const read=getReadState();
-  notices=(data||[]).map(r=>({id:r.id,range:r.target_range,className:r.class_name,subject:r.subject,title:r.title,content:r.content,type:r.notice_type||"notice",deadline:r.deadline||"",files:Array.isArray(r.files)?r.files:[],postedAt:r.posted_at,pinned:!!r.pinned,personalPinned:personalPinnedIds.has(r.id),read:!!read[r.id]}));
+  let readIds=new Set();
+  if(currentSession?.user?.id){
+    const reads=await supabaseClient.from("notice_reads").select("notice_id").eq("user_id",currentSession.user.id);
+    if(reads.error){console.error(reads.error);alert("既読情報を読み込めませんでした。");return}
+    readIds=new Set((reads.data||[]).map(row=>row.notice_id));
+  }
+  notices=(data||[]).map(r=>({id:r.id,range:r.target_range,className:r.class_name,subject:r.subject,title:r.title,content:r.content,type:r.notice_type||"notice",deadline:r.deadline||"",files:Array.isArray(r.files)?r.files:[],postedAt:r.posted_at,pinned:!!r.pinned,personalPinned:personalPinnedIds.has(r.id),read:readIds.has(r.id)}));
   renderAll();
 }
 async function resolveAttachmentLinks(){
@@ -3180,7 +3185,23 @@ async function togglePin(id){
   }
   renderNotices();
 }
-function toggleRead(id){const n=notices.find(x=>x.id===id);if(!n)return;n.read=!n.read;setReadState(id,n.read);renderNotices()}
+async function toggleRead(id){
+  const n=notices.find(x=>x.id===id);if(!n)return;
+  if(!currentSession?.user?.id){
+    alert("既読・未読をアカウントごとに保存するには、生徒または先生ログインが必要です。");
+    return;
+  }
+  if(n.read){
+    const {error}=await supabaseClient.from("notice_reads").delete().eq("user_id",currentSession.user.id).eq("notice_id",id);
+    if(error){console.error(error);alert("未読に戻せませんでした。");return}
+    n.read=false;
+  }else{
+    const {error}=await supabaseClient.from("notice_reads").insert({user_id:currentSession.user.id,notice_id:id});
+    if(error){console.error(error);alert("既読にできませんでした。");return}
+    n.read=true;
+  }
+  renderNotices();
+}
 
 /* Replace attachment rendering with private Storage paths */
 function renderAttachments(files){
@@ -3206,7 +3227,7 @@ supabaseClient.auth.onAuthStateChange(async (_event,session)=>{
     isTeacher=false;isStudent=false;currentProfile=null;personalPinnedIds=new Set();
     await updateAuthUI();
   }
-  if(typeof notices!=="undefined")renderAll();
+  if(typeof notices!=="undefined")await loadNotices();
 });
 startSchoolApp();
 
