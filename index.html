@@ -2083,30 +2083,7 @@ function togglePin(id) {
 }
 
 
-/* ==================================
-   既読・未読
-================================== */
-
-function toggleRead(id) {
-
-  const notice =
-    notices.find(
-      n => n.id === id
-    );
-
-
-  if (!notice) return;
-
-
-  notice.read =
-    !notice.read;
-
-
-  saveNotices();
-
-  renderNotices();
-
-}
+/* 既読・未読の処理はSupabase保存対応版 toggleRead を使用 */
 
 
 /* ==================================
