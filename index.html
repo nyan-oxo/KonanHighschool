@@ -838,6 +838,11 @@ a.attachment {
 <input id="teacherPassword" type="password" autocomplete="current-password" placeholder="パスワード">
 <button type="button" onclick="teacherLogin()">先生ログイン</button>
 </div>
+<div class="auth-login" id="studentLoginForm">
+<input id="studentEmail" type="email" autocomplete="username" placeholder="生徒用メールアドレス">
+<input id="studentPassword" type="password" autocomplete="current-password" placeholder="パスワード">
+<button type="button" onclick="studentLogin()">生徒ログイン</button>
+</div>
 <button id="teacherLogout" type="button" onclick="teacherLogout()" style="display:none">ログアウト</button>
 </div>
 <main>
@@ -1203,7 +1208,8 @@ const SUPABASE_ANON_KEY="sb_publishable_Y77lunDSAKXYh3-d2vSCwg_5wNp7kbC";
 const SCHOOL_EDITOR_ID="19f38319-a258-4870-872c-10b990a31213";
 const STORAGE_BUCKET="school-attachments";
 const supabaseClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
-let currentSession=null,isTeacher=false;
+let currentSession=null,isTeacher=false,isStudent=false,currentProfile=null;
+let personalPinnedIds=new Set();
 
 /* ==================================
    基本設定
@@ -2545,14 +2551,10 @@ function renderNotices() {
   filtered.sort(
     (a,b) => {
 
-      if (
-        a.pinned !== b.pinned
-      ) {
-
-        return a.pinned
-          ? -1
-          : 1;
-
+      const aPinned = a.pinned || a.personalPinned;
+      const bPinned = b.pinned || b.personalPinned;
+      if (aPinned !== bPinned) {
+        return aPinned ? -1 : 1;
       }
 
 
@@ -2865,31 +2867,15 @@ function renderNotices() {
         <div class="card-buttons">
 
 
-          <button
-
-            class="
-              ${notice.pinned
-                ? "pinned-button"
-                : ""}
-            "
-
-            onclick="
-              togglePin('${notice.id}')
-            "
-
-          >
-
-            ${
-
-              notice.pinned
-
-              ? "📌 ピン留め解除"
-
-              : "📌 ピン留め"
-
-            }
-
-          </button>
+          ${isTeacher ? `
+            <button class="${notice.pinned ? "pinned-button" : ""}" onclick="togglePin('${notice.id}')">
+              ${notice.pinned ? "📌 全員へのピン留め解除" : "📌 全員にピン留め"}
+            </button>
+          ` : isStudent ? `
+            <button class="${notice.personalPinned ? "pinned-button" : ""}" onclick="togglePin('${notice.id}')">
+              ${notice.personalPinned ? "📌 マイピン留め解除" : "📌 マイピン留め"}
+            </button>
+          ` : ""}
 
 
           <button
@@ -2988,11 +2974,37 @@ function setReadState(id,value){const x=getReadState();x[id]=value;localStorage.
 function safeText(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 
 async function updateAuthUI(){
-  document.getElementById("authStatus").textContent=isTeacher?"先生としてログイン中":"生徒閲覧モード（ログイン不要）";
-  document.getElementById("teacherLoginForm").style.display=isTeacher?"none":"flex";
-  document.getElementById("teacherLogout").style.display=isTeacher?"inline-block":"none";
+  const loggedIn=!!currentSession;
+  document.getElementById("authStatus").textContent=isTeacher?"先生としてログイン中":isStudent?(`生徒ログイン中（${currentProfile?.grade||""}${currentProfile?.class_name||""}）`):"生徒閲覧モード（ログイン不要）";
+  document.getElementById("teacherLoginForm").style.display=loggedIn?"none":"flex";
+  document.getElementById("studentLoginForm").style.display=loggedIn?"none":"flex";
+  document.getElementById("teacherLogout").style.display=loggedIn?"inline-block":"none";
   const add=document.querySelector(".add-button"); if(add)add.style.display=isTeacher?"block":"none";
   if(!isTeacher)document.getElementById("form").style.display="none";
+}
+async function loadPersonalPins(){
+  personalPinnedIds=new Set();
+  if(!isStudent||!currentSession?.user?.id)return;
+  const {data,error}=await supabaseClient.from("notice_pins").select("notice_id").eq("user_id",currentSession.user.id);
+  if(error){console.error(error);alert("マイピン留めを読み込めませんでした。");return}
+  (data||[]).forEach(row=>personalPinnedIds.add(row.notice_id));
+}
+async function loadCurrentProfile(user){
+  isTeacher=user?.id===SCHOOL_EDITOR_ID;
+  isStudent=false;currentProfile=null;
+  if(user&&!isTeacher){
+    const {data,error}=await supabaseClient.from("profiles").select("role,grade,class_name").eq("id",user.id).single();
+    if(error||data?.role!=="student"){
+      console.error(error||"Student profile not found");
+      await supabaseClient.auth.signOut();currentSession=null;
+      alert("生徒プロフィールを確認できませんでした。登録済みの生徒アカウントでログインしてね。");
+      await updateAuthUI();return;
+    }
+    currentProfile=data;isStudent=true;
+    if(data.grade){selectedRange=data.grade;selectedClass=data.class_name||"学年全体";selectedSubject=ALL_NOTICES_SUBJECT;}
+  }
+  await loadPersonalPins();
+  await updateAuthUI();
 }
 async function teacherLogin(){
   const email=document.getElementById("teacherEmail").value.trim();
@@ -3002,15 +3014,28 @@ async function teacherLogin(){
   if(error){console.error(error);alert("ログインできませんでした。入力内容を確認してね。");return}
   if(data.user?.id!==SCHOOL_EDITOR_ID){await supabaseClient.auth.signOut();alert("先生用アカウントではありません。");return}
   document.getElementById("teacherPassword").value="";
-  currentSession=data.session;isTeacher=true;await updateAuthUI();renderNotices();
+  currentSession=data.session;await loadCurrentProfile(data.user);renderAll();
 }
-async function teacherLogout(){await supabaseClient.auth.signOut();currentSession=null;isTeacher=false;await updateAuthUI();renderNotices()}
+async function studentLogin(){
+  const email=document.getElementById("studentEmail").value.trim();
+  const password=document.getElementById("studentPassword").value;
+  if(!email||!password){alert("メールアドレスとパスワードを入力してね。");return}
+  const {data,error}=await supabaseClient.auth.signInWithPassword({email,password});
+  if(error){console.error(error);alert("ログインできませんでした。メールアドレスとパスワードを確認してね。");return}
+  document.getElementById("studentPassword").value="";
+  currentSession=data.session;await loadCurrentProfile(data.user);renderAll();
+}
+async function teacherLogout(){
+  await supabaseClient.auth.signOut();
+  currentSession=null;isTeacher=false;isStudent=false;currentProfile=null;personalPinnedIds=new Set();
+  await updateAuthUI();renderAll();
+}
 
 async function loadNotices(){
   const {data,error}=await supabaseClient.from("notices").select("*").order("posted_at",{ascending:false});
   if(error){console.error(error);alert("お知らせを読み込めませんでした。");return}
   const read=getReadState();
-  notices=(data||[]).map(r=>({id:r.id,range:r.target_range,className:r.class_name,subject:r.subject,title:r.title,content:r.content,type:r.notice_type||"notice",deadline:r.deadline||"",files:Array.isArray(r.files)?r.files:[],postedAt:r.posted_at,pinned:!!r.pinned,read:!!read[r.id]}));
+  notices=(data||[]).map(r=>({id:r.id,range:r.target_range,className:r.class_name,subject:r.subject,title:r.title,content:r.content,type:r.notice_type||"notice",deadline:r.deadline||"",files:Array.isArray(r.files)?r.files:[],postedAt:r.posted_at,pinned:!!r.pinned,personalPinned:personalPinnedIds.has(r.id),read:!!read[r.id]}));
   renderAll();
 }
 async function resolveAttachmentLinks(){
@@ -3136,9 +3161,24 @@ function saveNotices(){}
 
 /* Persist pin state in Supabase; read state stays on this device */
 async function togglePin(id){
-  if(!isTeacher)return;const n=notices.find(x=>x.id===id);if(!n)return;
-  const value=!n.pinned;const {error}=await supabaseClient.from("notices").update({pinned:value}).eq("id",id);
-  if(error){console.error(error);alert("ピン留めを更新できませんでした。");return}n.pinned=value;renderNotices();
+  const n=notices.find(x=>x.id===id);if(!n)return;
+  if(isTeacher){
+    const value=!n.pinned;
+    const {error}=await supabaseClient.from("notices").update({pinned:value}).eq("id",id);
+    if(error){console.error(error);alert("先生のピン留めを更新できませんでした。");return}
+    n.pinned=value;
+  }else if(isStudent&&currentSession?.user?.id){
+    const alreadyPinned=personalPinnedIds.has(id);
+    const result=alreadyPinned
+      ? await supabaseClient.from("notice_pins").delete().eq("user_id",currentSession.user.id).eq("notice_id",id)
+      : await supabaseClient.from("notice_pins").insert({user_id:currentSession.user.id,notice_id:id});
+    if(result.error){console.error(result.error);alert("マイピン留めを更新できませんでした。");return}
+    if(alreadyPinned)personalPinnedIds.delete(id);else personalPinnedIds.add(id);
+    n.personalPinned=!alreadyPinned;
+  }else{
+    alert("マイピン留めを使うには、生徒ログインが必要です。");return;
+  }
+  renderNotices();
 }
 function toggleRead(id){const n=notices.find(x=>x.id===id);if(!n)return;n.read=!n.read;setReadState(id,n.read);renderNotices()}
 
@@ -3153,10 +3193,21 @@ function renderAttachments(files){
 /* Start: anonymous visitors can read; only the designated teacher can edit */
 async function startSchoolApp(){
   const {data,error}=await supabaseClient.auth.getSession();if(error)console.error(error);
-  currentSession=data?.session||null;isTeacher=currentSession?.user?.id===SCHOOL_EDITOR_ID;
-  await updateAuthUI();await loadNotices();
+  currentSession=data?.session||null;
+  if(currentSession)await loadCurrentProfile(currentSession.user);
+  else await updateAuthUI();
+  await loadNotices();
 }
-supabaseClient.auth.onAuthStateChange((_event,session)=>{currentSession=session;isTeacher=session?.user?.id===SCHOOL_EDITOR_ID;updateAuthUI()});
+supabaseClient.auth.onAuthStateChange(async (_event,session)=>{
+  if(_event==="INITIAL_SESSION")return;
+  currentSession=session||null;
+  if(currentSession)await loadCurrentProfile(currentSession.user);
+  else{
+    isTeacher=false;isStudent=false;currentProfile=null;personalPinnedIds=new Set();
+    await updateAuthUI();
+  }
+  if(typeof notices!=="undefined")renderAll();
+});
 startSchoolApp();
 
 /* ==================================
